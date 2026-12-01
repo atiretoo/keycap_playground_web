@@ -2,7 +2,11 @@ from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse, Response
 from keycap_generator import Tasks, generate, visualizeWeb, getKeycapsToExport, exportToDisk
+import io
 import time
+import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from loguru import logger
 from typing import Any, cast
 import cadquery as cq
@@ -90,6 +94,35 @@ class ExportRequest(BaseModel):
     filename: str = "keycaps-export"
     adaptiveLayerHeightConfig: AdaptiveLayerHeightConfig = Field(default_factory=AdaptiveLayerHeightConfig)
 
+def _relative_export_path(filePath: str) -> Path:
+    """Map a generated file path to a path relative to its output folder.
+
+    worker.py builds paths as ``<outputFolder>/<template>/<layout>/<profile>/<task>/<file>``.
+    For relative paths, drop the leading output folder so the structure beneath it is
+    preserved. Absolute paths do not expose the configured output folder, so fall back
+    to the file's basename.
+    """
+    path = Path(filePath)
+
+    if path.is_absolute() or len(path.parts) <= 1:
+        return Path(path.name)
+
+    return Path(*path.parts[1:])
+
+
+def _sanitize_zip_filename(filename: str | None) -> str:
+    candidate = (filename or "").replace("\\", "/").strip()
+    candidate = candidate.rsplit("/", 1)[-1].strip()
+
+    if not candidate:
+        candidate = "keycaps-export"
+
+    if not candidate.lower().endswith(".zip"):
+        candidate += ".zip"
+
+    return candidate
+
+
 def _export_model(config:ExportRequest, request: Request):
 
     logger.debug(f"Received export request with config: {config}")
@@ -101,16 +134,37 @@ def _export_model(config:ExportRequest, request: Request):
             status_code=status.HTTP_400_BAD_REQUEST
             )    
 
-    # Export the cached generated jobs to disk
-    # TODO create temp folder and export to that folder, then zip the folder and return the zip file to the user
-    exportToDisk(
-        keycapShapeAssemblyList=request.app.state.keycapJobsGeneratedCache,
-        preprocessing=True,
-        adaptiveLayerHeightConfig=config.adaptiveLayerHeightConfig.model_dump()
-    )
-    return JSONResponse(content={"message": "Model exported successfully."}, status_code=status.HTTP_200_OK)
+    # Export into a temporary directory so the response can be a self-contained ZIP.
+    with TemporaryDirectory(prefix="keycap-export-") as tempDir:
+        tempDirPath = Path(tempDir)
+        tempExportList: list[tuple[cq.Assembly, dict[str, Any]]] = []
 
-    # TODO implement export model function
+        for assembly, metadata in request.app.state.keycapJobsGeneratedCache:
+            tempMetadata = dict(metadata)
+            tempMetadata["filePath"] = str(tempDirPath / _relative_export_path(metadata["filePath"]))
+            tempExportList.append((assembly, tempMetadata))
+
+        exportToDisk(
+            keycapShapeAssemblyList=tempExportList,
+            preprocessing=True,
+            adaptiveLayerHeightConfig=config.adaptiveLayerHeightConfig.model_dump()
+        )
+
+        zipBuffer = io.BytesIO()
+        with zipfile.ZipFile(zipBuffer, "w", zipfile.ZIP_DEFLATED) as zipFile:
+            for generatedFile in tempDirPath.rglob("*"):
+                if generatedFile.is_file():
+                    zipFile.write(generatedFile, generatedFile.relative_to(tempDirPath).as_posix())
+
+    safeFilename = _sanitize_zip_filename(config.filename)
+
+    return Response(
+        content=zipBuffer.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safeFilename}"',
+        },
+    )
 
 
 # ------------------------

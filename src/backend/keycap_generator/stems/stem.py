@@ -2,7 +2,6 @@
 import cadquery as cq
 from loguru import logger
 from typing import cast
-from cadquery.occ_impl.shapes import Edge
 
 # NOTES
     # Some of the stem arguments are unused.  They're there in case we need to use them in the future (e.g. dish_tilt might be taken into account in the future if we need to make the underside of keycaps tilted).
@@ -32,34 +31,45 @@ ALPS_STEM_INSIDE_LENGTH = 2.6 # Only for SKFL
 ALPS_STEM_INSIDE_WIDTH = 0.9 # Ditto
 
 
-def cherry_cross(cross_height:float, tolerance:float = 0.1):
+def cherry_cross(cross_height:float, tolerance:float = 0.1, base_z:float = 0.0):
     '''
     This makes the + bit that slides *in* to a Cherry MX style keycap
-    * extra_tolerance: How much *thicker* the cross will be rendered
+    * cross_height: How tall the cross is
+    * tolerance: How much *thicker* the cross will be rendered
+    * base_z: Z of the cross entrance (the bottom face of the stem it is cut from)
     '''
     depth:float = cross_height
     logger.debug(f"Generating cherry cross with depth {depth} and tolerance {tolerance}")
 
+    # Start the cross 0.5 mm below its entrance so that cutting it out of the
+    # stem always overshoots the bottom face (no coplanar faces to graze)
+    plane = cq.Plane(origin=(0, 0, base_z - 0.5))
+
     cross = (
-        cq.Workplane("XY")
+        cq.Workplane(plane)
         .box(
             CHERRY_CROSS_Y_THICKNESS + tolerance * 2,
             CHERRY_CROSS_LENGTH + tolerance / 4,
-            depth
+            depth + 0.5,
+            centered=(True, True, False)
         )
         .union(
-            cq.Workplane("XY")
+            cq.Workplane(plane)
             .box(
                 CHERRY_CROSS_LENGTH + tolerance,
                 CHERRY_CROSS_X_THICKNESS + tolerance,
-                depth
+                depth + 0.5,
+                centered=(True, True, False)
             )
-        ).translate((0,0, depth/2))
+        )
     )
     return cross
 
 def upper_edge_fillet_selector(stem:cq.Workplane) -> cq.selectors.Selector:
-    shape = cast(cq.Shape, stem.val())
+    vals = stem.vals()
+    if len(vals) != 1:
+        raise ValueError(f"upper_edge_fillet_selector expects a single solid stem, got {len(vals)}")
+    shape = cast(cq.Shape, vals[0])
     bb = shape.BoundingBox()
     logger.debug(f"{bb.xmin}, {bb.xmax}")
     logger.debug(f"{bb.ymin}, {bb.ymax}")
@@ -114,7 +124,7 @@ def stem_box_cherry(
     logger.debug(f"Stem height: {stem_height}")
 
     stem = (
-        cq.Workplane("XY")
+        cq.Workplane(cq.Plane(origin=(0, 0, stem_inset)))
         .box(
             length,
             width,
@@ -127,37 +137,35 @@ def stem_box_cherry(
 
     cross = cherry_cross(
         tolerance=inside_tolerance,
-        cross_height=cross_height
+        cross_height=cross_height,
+        base_z=stem_inset,
     )
 
     # Remove the cross from the stem to create the final shape
     stem = stem.cut(cross)
 
-    # Fillet cross entrance
-    xy_plane_edges:list[Edge] = []
-    target_length = CHERRY_CROSS_LENGTH/2
-    edges = cast(list[Edge], stem.edges().vals())
-    logger.debug(f"target_length: {target_length}")
-    for edge in edges:
-        center = edge.Center()
-        tangent = cast(cq.Vector, edge.tangentAt(0.5)) #type:ignore
-        length = edge.Length()
+    # Fillet the cross entrance. The inner wire of the stem's bottom (<Z) face is
+    # exactly the cross outline, so this selects only the entrance edges without
+    # relying on edge lengths or tangent directions.
+    bottom_face = cast(cq.Face, stem.faces("<Z").val())
+    entrance_edges = [
+        cast(cq.Edge, edge)
+        for wire in bottom_face.innerWires()
+        for edge in wire.Edges()
+    ]
+    logger.debug(f"Cross entrance edges: {len(entrance_edges)}")
+    if not entrance_edges:
+        raise ValueError("No cross entrance edges found on the stem's bottom face")
 
-        if (
-            abs(tangent.z) < 0.01      # parallel to XY
-            and abs(center.z) < 0.01   # lying on XY plane
-            and length - target_length < 0.01  # matching edge length
-            and (tangent.x == -1.0 or tangent.y == 1.0)
-        ):
-            logger.debug(f"edge: {edge}, tangent: {tangent}, center: {center}, length: {length}")   
-            xy_plane_edges.append(edge)
+    stem = stem.newObject(entrance_edges).fillet(0.3)
 
-    logger.debug(len(xy_plane_edges))
+    # Sanity check: the stem must still be a single valid solid
+    solids = stem.solids().vals()
+    if len(solids) != 1 or not stem.val().isValid():
+        raise ValueError(
+            f"Generated stem is invalid: {len(solids)} solid(s), valid={stem.val().isValid()}"
+        )
 
-    stem = stem.newObject(xy_plane_edges).fillet(0.3)
-
-    # Translate the stem along z axis
-    stem = stem.translate((0, 0, stem_inset))
     return stem
 
 

@@ -36,6 +36,7 @@ JSON_TEMPLATE_KEYS = [
     "base_layer",
     "shift_layer",
     "altgr_layer",
+    "shift_altgr_layer",
     "shift_altrgr_layer",
     "translation",
     "rotation",

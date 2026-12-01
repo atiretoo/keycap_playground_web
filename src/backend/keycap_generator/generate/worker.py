@@ -5,6 +5,11 @@ import cadquery as cq
 from loguru import logger
 import copy
 
+def _assert_single_valid_solid(object: cq.Workplane, taskValue: str) -> None:
+    solidCount = len(object.solids().vals())
+    assert solidCount == 1, f"{taskValue}: expected a single solid, got {solidCount}"
+    assert object.val().isValid(), f"{taskValue}: resulting solid is not valid"
+
 def fullGenerator(
         job:dict[str, Any],
         templateName:str,
@@ -63,9 +68,16 @@ def fullGenerator(
             keycapShape = cast(cq.Workplane, keycapShapeAssembly.objects[KEYCAP_ID].obj)
 
             if legend is not None:
-                object = keycapShape.cut(legend.translate((0,0, legendPosZ)))
+                # Extend the cutter 0.5 mm above the keycap so the cut is never
+                # coplanar with the top surface.
+                cutShapes: list[cq.Shape] = []
+                cutShapes.extend(legend.translate((0, 0, legendPosZ)).solids().vals())
+                cutShapes.extend(legend.translate((0, 0, legendPosZ + 0.5)).solids().vals())
+                object = keycapShape.cut(cq.Workplane("XY").newObject(cutShapes))
             else:
                 object = keycapShape
+
+            _assert_single_valid_solid(object, taskValue)
 
             keycapShapeAssembly.objects[KEYCAP_ID].obj = object
             keycapShapeAssembly.objects[KEYCAP_ID].color = cq.Color("green")
@@ -80,7 +92,12 @@ def fullGenerator(
 
             if legend is not None:
                 assyLegend = legend.translate((0,0, legendPosZ))
-                object = keycapShape.cut(assyLegend)
+                # Keep the legend itself exact for extruder 2, but cut with an
+                # additional 0.5 mm-raised copy to avoid coplanar top faces.
+                cutShapes: list[cq.Shape] = []
+                cutShapes.extend(assyLegend.solids().vals())
+                cutShapes.extend(assyLegend.translate((0, 0, 0.5)).solids().vals())
+                object = keycapShape.cut(cq.Workplane("XY").newObject(cutShapes))
                 keycapShapeAssembly.add(assyLegend, name=LEGEND_ID, color=cq.Color("red"))
             else:
                 object = keycapShape
@@ -96,10 +113,24 @@ def fullGenerator(
             keycapShape = cast(cq.Workplane, keycapShapeAssembly.objects[KEYCAP_ID].obj)
 
             if legend is not None:
-                object = keycapShape.union(legend.translate((0,0, legendPosZ)))
+                # Stack overlapping copies of the legend from 1.5 mm below the
+                # top surface up to keyHeight. This keeps the visible top at
+                # keyHeight + legendHeight while guaranteeing a 1.5 mm deep
+                # embed on dished profiles (DSA/KAT/DCS).
+                embed = 1.5
+                step = min(max(legendHeight * 0.8, 0.05), 0.5)
+                sliceShapes: list[cq.Shape] = []
+                sliceZ = keyHeight - embed
+                while sliceZ < keyHeight - 1e-6:
+                    sliceShapes.extend(legend.translate((0, 0, sliceZ)).solids().vals())
+                    sliceZ += step
+                sliceShapes.extend(legend.translate((0, 0, legendPosZ)).solids().vals())
+                object = keycapShape.union(cq.Workplane("XY").newObject(sliceShapes))
             else:
                 object = keycapShape
-                
+
+            _assert_single_valid_solid(object, taskValue)
+
             keycapShapeAssembly.objects[KEYCAP_ID].obj = object
             keycapShapeAssembly.objects[KEYCAP_ID].color = cq.Color("royalblue")
 

@@ -22,7 +22,6 @@ import {
 } from './export/export-config-storage';
 
 import {
-  DEFAULT_EXPORT_CONFIG,
   type ExportConfig,
 } from './export/export-config';
 
@@ -329,12 +328,10 @@ export class Viewer {
     if (!this.exportForm) {
       return;
     }
-    const config =
-      readExportConfig() ??
-      DEFAULT_EXPORT_CONFIG;
+    const savedConfig =
+      readExportConfig();
 
-
-    this.exportForm.show();
+    this.exportForm.show(savedConfig);
   }
 
   hideExportForm() {

@@ -200,7 +200,65 @@ export class ExportForm {
     );
   }
 
-  show() {
+  private applyConfig(
+    config?: ExportConfig,
+  ) {
+    const resolvedConfig: ExportConfig = {
+      ...DEFAULT_EXPORT_CONFIG,
+      ...(config ?? {}),
+      adaptiveLayerHeightConfig: {
+        ...DEFAULT_EXPORT_CONFIG
+          .adaptiveLayerHeightConfig,
+        ...(config?.adaptiveLayerHeightConfig ?? {}),
+      },
+    };
+
+    const setValue = (
+      name: string,
+      value: string,
+    ) => {
+      const input =
+        this.form.elements.namedItem(
+          name,
+        ) as HTMLInputElement | null;
+
+      if (input) {
+        input.value = value;
+      }
+    };
+
+    const layerConfig =
+      resolvedConfig.adaptiveLayerHeightConfig;
+
+    setValue(
+      'filename',
+      resolvedConfig.filename,
+    );
+    setValue(
+      'first_layer_height',
+      String(layerConfig.first_layer_height),
+    );
+    setValue(
+      'layer_height',
+      String(layerConfig.layer_height),
+    );
+    setValue(
+      'min_layer_height',
+      String(layerConfig.min_layer_height),
+    );
+    setValue(
+      'max_layer_height',
+      String(layerConfig.max_layer_height),
+    );
+    setValue(
+      'quality_speed_factor',
+      String(layerConfig.quality_speed_factor),
+    );
+  }
+
+  show(config?: ExportConfig) {
+    this.applyConfig(config);
+
     this.overlay.classList.remove(
       'is-hidden',
     );
