@@ -13,6 +13,34 @@ from typing import cast
 #     /
 #   Y-
 
+def _inset_shell(workplane: cq.Workplane, thickness: float) -> cq.Workplane:
+    """Shell a loft inward, reducing the thickness if OCC rejects the offset.
+
+    Some tapered/dished profiles (notably DSA) cannot be offset by the full
+    inset thickness at every point along the loft. Retry with progressively
+    smaller offsets while keeping a minimum skin so the stem trim still never
+    reaches the outer surface.
+    """
+    candidates: list[float] = []
+    for candidate in (thickness, thickness - 0.25, thickness - 0.5, 0.1):
+        candidate = max(0.1, candidate)
+        if all(abs(candidate - existing) > 1e-9 for existing in candidates):
+            candidates.append(candidate)
+
+    lastError: Exception | None = None
+    for candidate in candidates:
+        try:
+            return workplane.faces("<Z").shell(-candidate, kind="arc")
+        except Exception as error:  # OCC raises StdFail_NotDone for failed offsets
+            lastError = error
+            logger.warning(
+                f"Could not inset-shell keycap at {candidate} mm, retrying thinner."
+            )
+
+    assert lastError is not None
+    raise lastError
+
+
 def poly_keycap(
         heightZ:float,
         widthU:KeyUnit, # in x direction
@@ -169,37 +197,48 @@ def poly_keycap(
     if stem is not None:
         res = box.union(stem)
 
-        # Create the outer box used for the negative
+        # Keep the outer loft and shell the keycap inward first. Using a negative
+        # thickness guarantees a positive wall_thickness never shells outward.
+        outer_loft = result
+        wall = abs(wall_thickness)
+        result = outer_loft.faces("<Z").shell(-wall, kind="arc")
+
+        selector = upper_edge_fillet_selector(stem)
+        # Apply fillet to the edges of the stem cut that are nearest to the top of the keycap
+        res = res.edges(selector).fillet(1)
+
+        # Create stabilizer stems, combine them into a single compound and union once
+        stabilizersPosList:list[tuple[float, float]] = []
+        if widthU >= KeyUnit.U2 or heightU >= KeyUnit.U2:
+            stabilizersPosList = stabilizer_stems_coords(widthU=widthU, heightU=heightU)
+            stabilizer_stems = [
+                stem.translate((pos[0], pos[1], 0)) for pos in stabilizersPosList
+            ]
+            res = res.union(
+                cq.Compound.makeCompound([s.val() for s in stabilizer_stems])
+            )
+            for stabilizer_stem in stabilizer_stems:
+                selector = upper_edge_fillet_selector(stabilizer_stem)
+                # Apply fillet
+                res = res.edges(selector).fillet(1)
+
+        # Trim the dish ceiling and stem bosses against an inset cavity rather than
+        # the exact outer skin. This embeds them ~0.5 mm into the inner wall without
+        # ever touching or protruding through the outer skin.
+        inner_wall = _inset_shell(outer_loft, max(0.1, wall - 0.5))
+        inner_solid = outer_loft.cut(inner_wall)
+
+        # Create the outer box used for the negative and trim against the inset cavity
         outerBox  = cq.Workplane("XY").box(
             widthX*2,
             heightY*2,
             heightZ*2,
             centered=True
         )
-
-        # Create the negative shape to remove excess material from the stem
-        negativeShape = outerBox.cut(result)
-
-        selector = upper_edge_fillet_selector(stem)
-        # Apply fillet to the edges of the stem cut that are nearest to the top of the keycap
-        res = (res.edges(selector).fillet(1))
-
-        # Create stabilizer stems
-        stabilizersPosList:list[tuple[float, float]] = []
-        if widthU >= KeyUnit.U2 or heightU >= KeyUnit.U2:
-            stabilizersPosList = stabilizer_stems_coords(widthU=widthU, heightU=heightU)
-            for pos in stabilizersPosList:
-                res = res.union(stem.translate(pos))
-                selector = upper_edge_fillet_selector(stem.translate(pos))
-                # Apply fillet
-                res = (res.edges(selector).fillet(1))
-
+        negativeShape = outerBox.cut(inner_solid)
         stem_cut = res.cut(negativeShape)
 
-        # Create the internal cut
-        result = result.faces("<Z").shell(wall_thickness, kind="arc")
-
-        # Combine the keycap with the stem and box
+        # Combine the keycap with the trimmed stem and box
         result = result.union(stem_cut)
 
         # Create the final result by cutting the dish from the keycap if a cutter was created
@@ -208,7 +247,11 @@ def poly_keycap(
         # Apply the upper fillet to the upper edges of the keycap
         if upper_fillet > 0:
             result = result.edges(">Z").fillet(upper_fillet)
-            stem_cut = stem_cut.edges(">Z").fillet(upper_fillet) # Also need here otherwise the top edges of the stem cut will protrude through the keycap
+
+        # Topology check before adding the keycap to the assembly
+        solid_count = len(result.solids().vals())
+        assert solid_count == 1, f"Keycap should be a single solid, got {solid_count}"
+        assert result.val().isValid(), "Keycap solid is not valid"
 
         # Add to result assembly
         assy.add(result, name=KEYCAP_ID, color=cq.Color("yellow"))
@@ -228,9 +271,10 @@ def poly_keycap(
             )
             for i, pos in enumerate(stabilizersPosList):
                 assy.add(
-                    blocker.translate((pos[0], pos[1], 0)),
+                    blocker,
                     name=f"{SUPPORT_BLOCKER_ID}{i}",
                     color=cq.Color(1.0, 0.0, 0.0, 0.4), # Transparent red color
+                    loc=cq.Location((pos[0], pos[1], 0)),
                     )
 
     return assy

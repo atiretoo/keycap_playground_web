@@ -39,7 +39,7 @@ def generate_legends(height:float, legend_list:list[dict[str, Any]]
     ]
     """
 
-    result = None
+    legend_shapes: list[cq.Shape] = []
     for l in legend_list:
         legend = l["legend"]
         fontPath = l["fontPath"]
@@ -76,10 +76,20 @@ def generate_legends(height:float, legend_list:list[dict[str, Any]]
                 shape = shape.scale(font_size)
                 scaled_shape.append(shape)
 
-            obj = (
+            wires = cast(
+                list[cq.Wire],
                 cq.Workplane("XY")
                 .newObject(scaled_shape)
                 .wires()
+                .vals()
+            )
+            closed_wires = [
+                wire if wire.IsClosed() else wire.close()
+                for wire in wires
+            ]
+            obj = (
+                cq.Workplane("XY")
+                .newObject(closed_wires)
                 .toPending()
                 .extrude(height)
             )
@@ -104,12 +114,16 @@ def generate_legends(height:float, legend_list:list[dict[str, Any]]
 
         obj = obj.translate(trans)
 
-        if result is None:
-            result = obj
-        else:
-            result = result.union(obj)
+        legend_shapes.extend(cast(list[cq.Shape], obj.solids().vals()))
 
-    return result
+    if not legend_shapes:
+        return None
+
+    # Batch all legend layer solids into a single compound instead of fusing
+    # them one by one with repeated unions.
+    return cq.Workplane("XY").newObject(
+        cq.Compound.makeCompound(legend_shapes)
+    )
 
 # Usage example:
 # res = generate_legends(

@@ -37,7 +37,13 @@ def convert(f: Path, assy: cq.Assembly, adaptiveLayerHeightConfig: dict[str, flo
             legend_obj = assy.objects.get(LEGEND_ID, None)
             if legend_obj is not None:
                 legend_obj = cast(cq.Workplane, legend_obj.obj)
-                keycap_obj = keycap_obj.union(legend_obj)
+                keycap_obj = cq.Workplane("XY").newObject(
+                    [
+                        cq.Compound.makeCompound(
+                            [*keycap_obj.vals(), *legend_obj.vals()]
+                        )
+                    ]
+                )
 
             profile = generate_adaptive_layer_heights(
                         obj=keycap_obj,

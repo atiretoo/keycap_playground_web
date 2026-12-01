@@ -168,7 +168,12 @@ def cq_to_faces(
     system in which it will be sliced.
     """
 
-    shape = cast(cq.Shape, obj.val())
+    vals = obj.vals()
+    shape = (
+        cast(cq.Shape, vals[0])
+        if len(vals) == 1
+        else cq.Compound.makeCompound(vals)
+    )
 
     vertices, indices = shape.tessellate(
         tessellation_tolerance
@@ -598,7 +603,12 @@ def generate_adaptive_layer_heights(
     where each entry is the thickness of one successive layer.
     """
 
-    shape = cast(cq.Shape, obj.val())
+    vals = obj.vals()
+    shape = (
+        cast(cq.Shape, vals[0])
+        if len(vals) == 1
+        else cq.Compound.makeCompound(vals)
+    )
 
     bbox = shape.BoundingBox()
 
@@ -613,7 +623,8 @@ def generate_adaptive_layer_heights(
         logger.warning(f"Object must start at Z=0 for this API; "
                     f"bounding-box zmin is {zmin:g}")
         logger.warning("Normalizing object to Z=0 for adaptive layer-height calculation.")
-        obj = obj.translate((0, 0, -zmin))
+        shape = shape.translate(cq.Vector(0, 0, -zmin))
+        obj = cq.Workplane("XY").newObject([shape])
 
     object_height = zmax - zmin
 
